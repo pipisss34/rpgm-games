@@ -214,6 +214,16 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
 
     // ================= Asset server =================
 
+    private static String[] audioAlts(String p) {
+        String l = p.toLowerCase();
+        int dot = p.lastIndexOf('.');
+        if (dot < 0 || !l.contains("/audio/")) return new String[0];
+        String base = p.substring(0, dot);
+        if (l.endsWith(".m4a")) return new String[]{base + ".ogg", base + ".rpgmvm", base + ".rpgmvo"};
+        if (l.endsWith(".ogg")) return new String[]{base + ".m4a", base + ".rpgmvo", base + ".rpgmvm"};
+        return new String[0];
+    }
+
     private WebResourceResponse serveAsset(WebResourceRequest req) {
         String path = req.getUrl().getPath();
         if (path == null || path.isEmpty() || path.equals("/")) path = "/index.html";
@@ -224,6 +234,14 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         if (path.equals("/index.html")) return serveHtmlWithShim(assetPath);
 
         InputStream in = openAsset(assetPath);
+        if (in == null) {
+            // fallback audio: MV minta .m4a di mobile, game mungkin hanya punya .ogg (dan sebaliknya)
+            String[] alts = audioAlts(path);
+            for (String alt : alts) {
+                InputStream in2 = openAsset(ASSET_ROOT + alt);
+                if (in2 != null) { in = in2; path = alt; assetPath = ASSET_ROOT + alt; break; }
+            }
+        }
         if (in == null) return status(404, "Not Found");
 
         String mime = mimeOf(path);
