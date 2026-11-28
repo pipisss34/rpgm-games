@@ -17,6 +17,39 @@
     };
   }
 
+  // ---- diagnosa audio (muncul di Log error JS)
+  function aerr(m) { try { console.error('[audio] ' + m); } catch (e) { /* abaikan */ } }
+  var audioOk = 0;
+  if (w.XMLHttpRequest) {
+    var XO = w.XMLHttpRequest.prototype.open;
+    w.XMLHttpRequest.prototype.open = function (m, u) {
+      var url = String(u);
+      if (/\.(ogg|m4a|mp3|wav|rpgmvo|rpgmvm|rpgmvw)(\?|$)/i.test(url)) {
+        var x = this;
+        x.addEventListener('loadend', function () {
+          if (x.status >= 200 && x.status < 300) audioOk++;
+          else aerr('XHR ' + x.status + ' ' + url);
+        });
+      }
+      return XO.apply(this, arguments);
+    };
+  }
+  function report(tag) {
+    var p = [];
+    try { ctxs.forEach(function (c, i) { p.push('ctx' + i + '=' + c.state); }); } catch (e) { /* abaikan */ }
+    p.push('audioXHR_ok=' + audioOk);
+    try {
+      var AM = w.AudioManager, WA = w.WebAudio;
+      if (AM) p.push('bgm=' + AM.bgmVolume + ' se=' + AM.seVolume + ' bgs=' + AM.bgsVolume + ' me=' + AM.meVolume + ' master=' + AM.masterVolume);
+      if (WA) p.push('ogg=' + WA.canPlayOgg() + ' m4a=' + WA.canPlayM4a() + ' noAudio=' + WA._context + ' hasCtx=' + !!WA._context + (WA._context ? ' wastate=' + WA._context.state : ''));
+      if (AM && AM._currentBgm) p.push('bgmName=' + AM._currentBgm.name);
+      if (w.Utils) p.push('isNwjs=' + w.Utils.isNwjs());
+    } catch (e3) { p.push('err ' + e3); }
+    aerr(tag + ' ' + p.join(' | '));
+  }
+  setTimeout(function () { report('t=8s'); }, 8000);
+  setTimeout(function () { report('t=25s'); }, 25000);
+
   // ---- WebAudio: bungkus AudioContext, lalu bangunkan paksa kalau 'suspended'
   var ctxs = [];
   ['AudioContext', 'webkitAudioContext'].forEach(function (n) {
@@ -25,6 +58,20 @@
     var W = function () {
       var c = new (Function.prototype.bind.apply(A, [null].concat([].slice.call(arguments))))();
       ctxs.push(c);
+      try {
+        var dd = c.decodeAudioData;
+        c.decodeAudioData = function (buf, ok, fail) {
+          var p;
+          try {
+            p = dd.call(c, buf, ok, function (e) {
+              aerr('decode GAGAL (' + (buf && buf.byteLength) + ' byte)');
+              if (fail) fail(e);
+            });
+          } catch (x) { aerr('decode exception ' + x); throw x; }
+          if (p && p.catch) p.catch(function (e) { aerr('decode GAGAL: ' + e); });
+          return p;
+        };
+      } catch (e2) { /* abaikan */ }
       return c;
     };
     W.prototype = A.prototype;
