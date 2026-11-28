@@ -9,6 +9,38 @@
   w.__imeHelper = true;
   var B = w.AndroidIME;
 
+  // ---- window.chrome: ada di Chrome desktop/NW.js, tidak ada di Android WebView
+  if (typeof w.chrome === 'undefined') {
+    w.chrome = {
+      app: { isInstalled: false }, runtime: {}, webstore: {},
+      loadTimes: function () { return {}; }, csi: function () { return {}; }
+    };
+  }
+
+  // ---- WebAudio: bungkus AudioContext, lalu bangunkan paksa kalau 'suspended'
+  var ctxs = [];
+  ['AudioContext', 'webkitAudioContext'].forEach(function (n) {
+    var A = w[n];
+    if (!A || A.__wrapped) return;
+    var W = function () {
+      var c = new (Function.prototype.bind.apply(A, [null].concat([].slice.call(arguments))))();
+      ctxs.push(c);
+      return c;
+    };
+    W.prototype = A.prototype;
+    W.__wrapped = true;
+    w[n] = W;
+  });
+  function wake() {
+    for (var i = 0; i < ctxs.length; i++) {
+      try { if (ctxs[i].state === 'suspended') ctxs[i].resume(); } catch (e) { /* abaikan */ }
+    }
+  }
+  setInterval(wake, 400);
+  ['touchstart', 'pointerdown', 'mousedown', 'keydown'].forEach(function (n) {
+    document.addEventListener(n, wake, true);
+  });
+
   // ---- 2) tap -> click (aman dari dobel: abaikan click kedua pada objek yang sama < 120 ms)
   function patchPixi() {
     var P = w.PIXI;

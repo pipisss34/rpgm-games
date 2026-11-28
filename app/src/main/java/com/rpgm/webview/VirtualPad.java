@@ -347,7 +347,7 @@ public class VirtualPad extends View {
 
         // Tombol bulat A/B/C/D (kanan bawah)
         float r = base * 0.085f * BTN_SCALE;
-        float d = r * 1.3f;
+        float d = r * 1.9f;
         float fcx = w - m - d - r;
         float fcy = h - m - d - r;
         btns.add(round("OK", KeyEvent.KEYCODE_Z, fcx + d, fcy, r * 2));
@@ -420,7 +420,7 @@ public class VirtualPad extends View {
     /** Profil Tyrano: PUTAR, KURSOR, ENTER, BACK, mata; mouse + scroll muncul saat KURSOR aktif. */
     private void layoutTyrano(float w, float h, float base, float m, float gap) {
         float r = base * 0.085f;
-        float d = r * 1.3f;
+        float d = r * 1.9f;
         float fcx = w - m - d - r;
         float fcy = h - m - d - r;
         btns.add(round("ENTER", KeyEvent.KEYCODE_ENTER, fcx + d, fcy, r * 2));
