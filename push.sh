@@ -26,3 +26,4 @@ rm -rf apk
 gh run download "$RUN_ID" -n RPGM-APK -D apk
 echo "Selesai. APK ada di: $(pwd)/apk"
 ls -lh apk
+gh release view --json url -q .url 2>/dev/null | sed "s/^/Release: /" || true

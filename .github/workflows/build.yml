@@ -11,7 +11,7 @@ on:
         default: ''
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -94,3 +94,17 @@ jobs:
           name: RPGM-APK
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Buat GitHub Release otomatis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${{ github.run_number }}"
+          NAME="$(basename "$GITHUB_REPOSITORY")-$TAG.apk"
+          cp app/build/outputs/apk/release/*.apk "$NAME"
+          gh release create "$TAG" "$NAME" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --notes "Build otomatis #${{ github.run_number }} dari commit ${GITHUB_SHA::7}"
+          echo "### Release: $TAG" >> "$GITHUB_STEP_SUMMARY"
