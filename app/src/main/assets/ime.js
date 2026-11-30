@@ -64,6 +64,28 @@
   setTimeout(function () { report('t=8s'); }, 8000);
   setTimeout(function () { report('t=25s'); }, 25000);
 
+  // ---- StorageManager.loadObject: file simpan yang belum ada harus REJECT (seperti di NW.js),
+  // bukan resolve null (perilaku mode browser MZ). Plugin simpan-data (mis. achievement) bergantung pada ini.
+  (function () {
+    var tries = 0;
+    var t = setInterval(function () {
+      tries++;
+      var SM = w.StorageManager;
+      if (SM && typeof SM.loadObject === 'function') {
+        clearInterval(t);
+        if (SM.loadObject.__nf) return;
+        var lo = SM.loadObject;
+        SM.loadObject = function () {
+          return lo.apply(this, arguments).then(function (v) {
+            if (v === null || v === undefined) throw new Error('file simpan tidak ditemukan');
+            return v;
+          });
+        };
+        SM.loadObject.__nf = true;
+      } else if (tries > 4000) clearInterval(t);
+    }, 5);
+  })();
+
   // ---- penjaga plugin achievement: nilai null (data belum ada) jangan sampai menjatuhkan layar judul
   (function () {
     var tries = 0;
