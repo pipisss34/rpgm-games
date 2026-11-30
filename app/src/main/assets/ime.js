@@ -34,14 +34,28 @@
       return XO.apply(this, arguments);
     };
   }
+  if (w.fetch) {
+    var FO = w.fetch;
+    w.fetch = function (u) {
+      var url = String((u && u.url) || u);
+      var isA = /\.(ogg|m4a|mp3|wav|rpgmvo|rpgmvm|rpgmvw)(\?|$)/i.test(url);
+      var pr = FO.apply(this, arguments);
+      if (isA) {
+        pr.then(function (r) {
+          if (r.ok) audioOk++; else aerr('fetch ' + r.status + ' ' + url);
+        }, function (e) { aerr('fetch gagal ' + url + ' ' + e); });
+      }
+      return pr;
+    };
+  }
   function report(tag) {
     var p = [];
     try { ctxs.forEach(function (c, i) { p.push('ctx' + i + '=' + c.state); }); } catch (e) { /* abaikan */ }
-    p.push('audioXHR_ok=' + audioOk);
+    p.push('audio_ok=' + audioOk);
     try {
       var AM = w.AudioManager, WA = w.WebAudio;
       if (AM) p.push('bgm=' + AM.bgmVolume + ' se=' + AM.seVolume + ' bgs=' + AM.bgsVolume + ' me=' + AM.meVolume + ' master=' + AM.masterVolume);
-      if (WA) p.push('ogg=' + WA.canPlayOgg() + ' m4a=' + WA.canPlayM4a() + ' noAudio=' + WA._context + ' hasCtx=' + !!WA._context + (WA._context ? ' wastate=' + WA._context.state : ''));
+      if (WA) p.push('hasCtx=' + !!WA._context + (WA._context ? ' wastate=' + WA._context.state : '') + (AM && AM.audioFileExt ? ' ext=' + AM.audioFileExt() : ''));
       if (AM && AM._currentBgm) p.push('bgmName=' + AM._currentBgm.name);
       if (w.Utils) p.push('isNwjs=' + w.Utils.isNwjs());
     } catch (e3) { p.push('err ' + e3); }
@@ -49,6 +63,28 @@
   }
   setTimeout(function () { report('t=8s'); }, 8000);
   setTimeout(function () { report('t=25s'); }, 25000);
+
+  // ---- penjaga plugin achievement: nilai null (data belum ada) jangan sampai menjatuhkan layar judul
+  (function () {
+    var tries = 0;
+    var t = setInterval(function () {
+      tries++;
+      var GS = w.Game_System;
+      if (GS && GS.prototype && GS.prototype.checkAchievement) {
+        clearInterval(t);
+        ['checkAchievement', 'syncAchievementIndex'].forEach(function (n) {
+          var f = GS.prototype[n];
+          if (typeof f !== 'function' || f.__guard) return;
+          var g = function () {
+            try { return f.apply(this, arguments); }
+            catch (e) { aerr('achievement ' + n + ' diabaikan: ' + e); }
+          };
+          g.__guard = true;
+          GS.prototype[n] = g;
+        });
+      } else if (tries > 600) clearInterval(t);
+    }, 100);
+  })();
 
   // ---- WebAudio: bungkus AudioContext, lalu bangunkan paksa kalau 'suspended'
   var ctxs = [];
