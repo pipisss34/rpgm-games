@@ -82,7 +82,8 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     /** Tambah "?test" di belakang untuk mode test (F9 debug menu aktif). */
     private static final String START_URL = "https://" + HOST + "/index.html";
     /** Lama splash tampil (ms), lalu fade-out. */
-    private static final long SPLASH_MS = 1700;
+    private static final long SPLASH_MIN_MS = 1500;
+    private static final long SPLASH_MAX_MS = 20000;
     /** true = bisa di-inspect lewat chrome://inspect (USB). */
     private static final boolean DEBUG_WEBVIEW = false;
     private static final int MAX_LOG = 40;
@@ -95,7 +96,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     private boolean nodeShim;
     private WebView webView;
     private VirtualPad pad;
-    private ImageView splash;
+    private SplashView splash;
     private boolean splashGone;
     private int mouseButtons;
     private long mouseDownTime;
@@ -127,11 +128,9 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         rootView.addView(pad, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        splash = new ImageView(this);
+        splash = new SplashView(this, SPLASH_MIN_MS);
+        splash.setOnFull(this::hideSplash);
         splash.setBackgroundColor(Color.BLACK);
-        splash.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        splash.setImageResource(R.drawable.splash);
-        splash.setClickable(true); // telan sentuhan selama splash tampil
         rootView.addView(splash, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -139,7 +138,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         applyImmersive();
         setupWebView();
         webView.loadUrl(START_URL);
-        ui.postDelayed(this::hideSplash, SPLASH_MS);
+        ui.postDelayed(this::hideSplash, SPLASH_MAX_MS);
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -243,6 +242,8 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
             }
         }
         if (in == null) return status(404, "Not Found");
+        final SplashView sv = splash;
+        if (sv != null) sv.assetStarted();
 
         String mime = mimeOf(path);
         String enc = isText(mime) ? "utf-8" : null;
@@ -269,6 +270,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
                     }
                     if (start > end || start >= total) {
                         closeQuietly(in);
+                        if (sv != null) sv.assetDone();
                         Map<String, String> h2 = new HashMap<>(h);
                         h2.put("Content-Range", "bytes */" + total);
                         return new WebResourceResponse("text/plain", "utf-8", 416, "Range Not Satisfiable",
@@ -285,21 +287,27 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
                         h.put("Content-Range", "bytes " + start + "-" + end + "/" + total);
                         h.put("Content-Length", String.valueOf(len));
                         return new WebResourceResponse(mime, enc, 206, "Partial Content", h,
-                                new BoundedStream(in, len));
+                                new CountingStream(new BoundedStream(in, len), sv));
                     }
                     // skip gagal: buka ulang dan kirim utuh
                     closeQuietly(in);
                     in = openAsset(assetPath);
-                    if (in == null) return status(404, "Not Found");
+                    if (in == null) {
+                        if (sv != null) sv.assetDone();
+                        return status(404, "Not Found");
+                    }
                 }
             } catch (Exception ignored) {
                 // format Range aneh -> kirim utuh
                 closeQuietly(in);
                 in = openAsset(assetPath);
-                if (in == null) return status(404, "Not Found");
+                if (in == null) {
+                    if (sv != null) sv.assetDone();
+                    return status(404, "Not Found");
+                }
             }
         }
-        return new WebResourceResponse(mime, enc, 200, "OK", h, in);
+        return new WebResourceResponse(mime, enc, 200, "OK", h, new CountingStream(in, sv));
     }
 
 
@@ -356,6 +364,13 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
 
     /** Jembatan input teks untuk ime.js: dialog native dengan keyboard Android. */
     private final class ImeBridge {
+        /** Dipanggil ime.js saat scene pertama game (setelah boot) sudah aktif. */
+        @JavascriptInterface
+        public void ready() {
+            final SplashView sv = splash;
+            if (sv != null) sv.setReady();
+        }
+
         @JavascriptInterface
         public void edit(String init, int max, String hint) {
             final String start = init == null ? "" : init;
@@ -751,6 +766,47 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
                 return "application/wasm";
             default:
                 return "application/octet-stream"; // termasuk .rpgmvp/.rpgmvo/.rpgmvm
+        }
+    }
+
+    /** Menandai aset selesai (EOF atau ditutup) ke splash, tepat sekali. */
+    private static final class CountingStream extends FilterInputStream {
+        private final SplashView sv;
+        private boolean finished;
+
+        CountingStream(InputStream in, SplashView sv) {
+            super(in);
+            this.sv = sv;
+        }
+
+        private void finish() {
+            if (!finished) {
+                finished = true;
+                if (sv != null) sv.assetDone();
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            int r = super.read();
+            if (r < 0) finish();
+            return r;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int r = super.read(b, off, len);
+            if (r < 0) finish();
+            return r;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                finish();
+            }
         }
     }
 

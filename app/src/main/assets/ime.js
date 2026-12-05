@@ -19,11 +19,26 @@
 
   // ---- diagnosa audio (muncul di Log error JS)
   function aerr(m) { try { console.error('[audio] ' + m); } catch (e) { /* abaikan */ } }
+  function lerr(m) { try { console.error('[load] ' + m); } catch (e) { /* abaikan */ } }
+  w.addEventListener('error', function (e) {
+    var t = e && e.target;
+    if (t && t !== w && (t.src || t.href)) lerr('resource gagal ' + (t.src || t.href));
+  }, true);
+  w.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    lerr('promise ditolak: ' + (r && (r.stack || r.message) || r));
+  });
   var audioOk = 0;
   if (w.XMLHttpRequest) {
     var XO = w.XMLHttpRequest.prototype.open;
     w.XMLHttpRequest.prototype.open = function (m, u) {
       var url = String(u);
+      if (!/\.(ogg|m4a|mp3|wav|rpgmvo|rpgmvm|rpgmvw)(\?|$)/i.test(url)) {
+        var x0 = this;
+        x0.addEventListener('loadend', function () {
+          if (x0.status === 0 || x0.status >= 400) lerr('XHR ' + x0.status + ' ' + url);
+        });
+      }
       if (/\.(ogg|m4a|mp3|wav|rpgmvo|rpgmvm|rpgmvw)(\?|$)/i.test(url)) {
         var x = this;
         x.addEventListener('loadend', function () {
@@ -40,6 +55,10 @@
       var url = String((u && u.url) || u);
       var isA = /\.(ogg|m4a|mp3|wav|rpgmvo|rpgmvm|rpgmvw)(\?|$)/i.test(url);
       var pr = FO.apply(this, arguments);
+      if (!isA) {
+        pr.then(function (r) { if (!r.ok) lerr('fetch ' + r.status + ' ' + url); },
+                function (e) { lerr('fetch gagal ' + url + ' ' + e); });
+      }
       if (isA) {
         pr.then(function (r) {
           if (r.ok) audioOk++; else aerr('fetch ' + r.status + ' ' + url);
@@ -174,6 +193,28 @@
   (function poll() { if (!patchPixi() && tries++ < 400) setTimeout(poll, 50); })();
 
   // ---- 1) input HTML -> dialog native
+  // ---- sinyal "game siap" ke splash native (scene pertama setelah boot sudah aktif)
+  var sentReady = false;
+  function sendReady() {
+    if (sentReady) return;
+    sentReady = true;
+    try { if (B && B.ready) B.ready(); } catch (e) { /* abaikan */ }
+  }
+  var rt = setInterval(function () {
+    try {
+      if (typeof SceneManager === 'undefined' || typeof Scene_Boot === 'undefined') return;
+      var sc = SceneManager._scene;
+      if (sc && !(sc instanceof Scene_Boot) && sc._active) {
+        clearInterval(rt);
+        setTimeout(sendReady, 150);
+      }
+    } catch (e) { /* abaikan */ }
+  }, 100);
+  // bukan MV/MZ (tidak ada SceneManager): anggap siap 2,5 detik setelah halaman selesai dimuat
+  w.addEventListener('load', function () {
+    setTimeout(function () { if (typeof SceneManager === 'undefined') sendReady(); }, 2500);
+  });
+
   if (!B) return;
   function editable(t) {
     if (!t || !t.tagName) return false;
