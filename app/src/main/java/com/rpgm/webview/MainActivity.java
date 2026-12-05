@@ -47,6 +47,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -58,13 +59,20 @@ import java.io.FileOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.nio.charset.StandardCharsets;
@@ -171,6 +179,10 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
 
         if (nodeShim) webView.addJavascriptInterface(new FsBridge(), "AndroidFS");
         webView.addJavascriptInterface(new ImeBridge(), "AndroidIME");
+        if (!tyrano) {
+            trPool = Executors.newFixedThreadPool(3);
+            webView.addJavascriptInterface(new TransBridge(), "AndroidTR");
+        }
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage m) {
@@ -230,6 +242,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         String assetPath = ASSET_ROOT + path;
         if (nodeShim && path.equals("/__nodeshim.js")) return serveJs("nodeshim.js");
         if (path.equals("/__ime.js")) return serveJs("ime.js");
+        if (!tyrano && path.equals("/__trans.js")) return serveJs("trans.js");
         if (path.equals("/index.html")) return serveHtmlWithShim(assetPath);
 
         InputStream in = openAsset(assetPath);
@@ -241,7 +254,10 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
                 if (in2 != null) { in = in2; path = alt; assetPath = ASSET_ROOT + alt; break; }
             }
         }
-        if (in == null) return status(404, "Not Found");
+        if (in == null) {
+            logMissing(path);
+            return status(404, "Not Found");
+        }
         final SplashView sv = splash;
         if (sv != null) sv.assetStarted();
 
@@ -335,7 +351,8 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         try {
             String html = new String(readAll(in), StandardCharsets.UTF_8);
             String tag = (nodeShim ? "<script src=\"/__nodeshim.js\"></script>" : "")
-                    + "<script src=\"/__ime.js\"></script>";
+                    + "<script src=\"/__ime.js\"></script>"
+                    + (tyrano ? "" : "<script src=\"/__trans.js\"></script>");
             Matcher m = Pattern.compile("<head(\\s[^>]*)?>", Pattern.CASE_INSENSITIVE).matcher(html);
             if (m.find()) {
                 html = html.substring(0, m.end()) + tag + html.substring(m.end());
@@ -689,6 +706,46 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
             }
         } catch (IOException ignored) {
         }
+    }
+
+    private final Set<String> missLogged = new HashSet<>();
+
+    /** Catat file yang tidak ketemu ke Log error JS, beserta nama mirip yang ada di aset (maks. 3). */
+    private void logMissing(String path) {
+        if (path.endsWith("favicon.ico")) return;
+        synchronized (missLogged) {
+            if (missLogged.size() > 60 || !missLogged.add(path)) return;
+        }
+        StringBuilder sb = new StringBuilder("[404] ").append(path);
+        try {
+            String low = (ASSET_ROOT + path).toLowerCase(Locale.ROOT);
+            String dir = low.substring(0, low.lastIndexOf('/') + 1);
+            String stem = low.substring(low.lastIndexOf('/') + 1).replaceAll("[^a-z0-9]", "");
+            String head = stem.substring(0, Math.min(stem.length(), 6));
+            boolean dirExists = false;
+            int n = 0;
+            for (Map.Entry<String, String> e : index().entrySet()) {
+                String k = e.getKey();
+                if (!k.startsWith(dir)) continue;
+                dirExists = true;
+                if (k.substring(dir.length()).contains("/")) continue;
+                String other = k.substring(dir.length()).replaceAll("[^a-z0-9]", "");
+                if (!head.isEmpty() && other.startsWith(head) && n < 3) {
+                    String real = e.getValue();
+                    sb.append(n == 0 ? "  | mirip: " : ", ").append('"')
+                            .append(real.substring(real.lastIndexOf('/') + 1)).append('"');
+                    n++;
+                }
+            }
+            if (!dirExists) sb.append("  | folder tidak ada di aset");
+            else if (n == 0) sb.append("  | tidak ada file bernama mirip di folder itu");
+        } catch (Exception ignored) {
+            // diagnosa saja
+        }
+        final String js = "console.error(" + JSONObject.quote(sb.toString()) + ")";
+        runOnUiThread(() -> {
+            if (!isFinishing() && webView != null) webView.evaluateJavascript(js, null);
+        });
     }
 
     private static WebResourceResponse status(int code, String reason) {
@@ -1332,9 +1389,257 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         super.onPause();
     }
 
+
+    // ================= Terjemahan otomatis (Google, endpoint gratis) =================
+
+    private static final String[][] TR_LANGS = {
+            {"id", "Indonesia"}, {"en", "English"}, {"ja", "\u65E5\u672C\u8A9E"},
+            {"zh-CN", "\u4E2D\u6587 (\u7B80\u4F53)"}, {"zh-TW", "\u4E2D\u6587 (\u7E41\u9AD4)"},
+            {"ko", "\uD55C\uAD6D\uC5B4"}, {"es", "Espa\u00F1ol"}, {"pt", "Portugu\u00EAs"},
+            {"fr", "Fran\u00E7ais"}, {"de", "Deutsch"}, {"ru", "\u0420\u0443\u0441\u0441\u043A\u0438\u0439"},
+            {"ar", "\u0627\u0644\u0639\u0631\u0628\u064A\u0629"}, {"hi", "\u0939\u093F\u0928\u094D\u0926\u0940"},
+            {"th", "\u0E44\u0E17\u0E22"}, {"vi", "Ti\u1EBFng Vi\u1EC7t"}, {"ms", "Melayu"},
+            {"tl", "Filipino"}, {"tr", "T\u00FCrk\u00E7e"}, {"it", "Italiano"}};
+
+    private ExecutorService trPool;
+
+    private SharedPreferences trPrefs() {
+        return getSharedPreferences("trans", MODE_PRIVATE);
+    }
+
+    /** Bahasa tujuan awal: bahasa perangkat bila didukung, kalau tidak Indonesia. */
+    private String trDefaultLang() {
+        String l = Locale.getDefault().getLanguage();
+        String c = Locale.getDefault().getCountry();
+        if ("in".equals(l)) l = "id";
+        if ("fil".equals(l)) l = "tl";
+        if ("zh".equals(l)) l = ("TW".equals(c) || "HK".equals(c) || "MO".equals(c)) ? "zh-TW" : "zh-CN";
+        for (String[] e : TR_LANGS) if (e[0].equals(l)) return l;
+        return "id";
+    }
+
+    private JSONObject trSettings() {
+        SharedPreferences p = trPrefs();
+        JSONObject o = new JSONObject();
+        try {
+            o.put("on", p.getBoolean("on", true));
+            o.put("tl", p.getString("tl", trDefaultLang()));
+            o.put("ja", p.getBoolean("ja", true));
+            o.put("en", p.getBoolean("en", true));
+            o.put("zh", p.getBoolean("zh", true));
+            o.put("wrap", p.getBoolean("wrap", true));
+        } catch (Exception ignored) {
+            // nilai dasar sudah cukup
+        }
+        return o;
+    }
+
+    private static String jsSafe(String json) {
+        return json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+    }
+
+    private JSONObject fetchTranslate(String text, String tl) {
+        JSONObject out = new JSONObject();
+        int code = -1;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection c = null;
+            try {
+                String base = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&dt=t&dj=1&tl="
+                        + URLEncoder.encode(tl, "UTF-8");
+                String q = URLEncoder.encode(text, "UTF-8");
+                boolean post = q.length() > 1500;
+                c = (HttpURLConnection) new URL(post ? base : base + "&q=" + q).openConnection();
+                c.setConnectTimeout(6000);
+                c.setReadTimeout(12000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 "
+                        + "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
+                if (post) {
+                    c.setRequestMethod("POST");
+                    c.setDoOutput(true);
+                    c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+                    c.getOutputStream().write(("q=" + q).getBytes(StandardCharsets.UTF_8));
+                }
+                code = c.getResponseCode();
+                if (code == 200) {
+                    JSONObject j = new JSONObject(new String(readAll(c.getInputStream()), StandardCharsets.UTF_8));
+                    JSONArray ss = j.optJSONArray("sentences");
+                    StringBuilder sb = new StringBuilder();
+                    if (ss != null) {
+                        for (int i = 0; i < ss.length(); i++) {
+                            sb.append(ss.getJSONObject(i).optString("trans", ""));
+                        }
+                    }
+                    out.put("ok", true);
+                    out.put("text", sb.toString());
+                    out.put("src", j.optString("src", ""));
+                    return out;
+                }
+                if (code == 429 || code == 403) break; // diblokir sementara: jangan dipaksa
+            } catch (Exception e) {
+                // coba sekali lagi
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        try {
+            out.put("ok", false);
+            out.put("code", code);
+        } catch (Exception ignored) {
+            // abaikan
+        }
+        return out;
+    }
+
+    /** Jembatan JS: pengaturan, cache terjemahan, dan permintaan terjemah. */
+    private final class TransBridge {
+        @JavascriptInterface
+        public String getSettings() {
+            return trSettings().toString();
+        }
+
+        @JavascriptInterface
+        public String loadCache() {
+            File f = new File(getFilesDir(), "trcache.json");
+            if (!f.isFile()) return "";
+            try (InputStream in = new FileInputStream(f)) {
+                return new String(readAll(in), StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public void saveCache(String json) {
+            if (json == null) return;
+            try {
+                File tmp = new File(getFilesDir(), "trcache.tmp");
+                try (FileOutputStream o = new FileOutputStream(tmp)) {
+                    o.write(json.getBytes(StandardCharsets.UTF_8));
+                }
+                File f = new File(getFilesDir(), "trcache.json");
+                if (!tmp.renameTo(f)) {
+                    f.delete();
+                    tmp.renameTo(f);
+                }
+            } catch (IOException ignored) {
+                // cache hanya optimasi
+            }
+        }
+
+        @JavascriptInterface
+        public void translate(final int id, final String text, final String tl) {
+            final ExecutorService pool = trPool;
+            if (pool == null || pool.isShutdown()) return;
+            pool.execute(() -> {
+                JSONObject r = fetchTranslate(text, tl);
+                final String js = "window.__trDone&&window.__trDone(" + id + "," + jsSafe(r.toString()) + ")";
+                runOnUiThread(() -> {
+                    if (!isFinishing() && webView != null) webView.evaluateJavascript(js, null);
+                });
+            });
+        }
+    }
+
+    @Override
+    public void onTranslate() {
+        if (tyrano) return;
+        final SharedPreferences p = trPrefs();
+        final JSONObject cur = trSettings();
+        final String[] lang = {cur.optString("tl", "id")};
+
+        final CheckBox cbOn = trCheck("Terjemahan otomatis aktif", cur.optBoolean("on", true));
+        final CheckBox cbJa = trCheck("Jepang", cur.optBoolean("ja", true));
+        final CheckBox cbEn = trCheck("Inggris", cur.optBoolean("en", true));
+        final CheckBox cbZh = trCheck("Mandarin (Tradisional/Sederhana)", cur.optBoolean("zh", true));
+        final CheckBox cbWrap = trCheck("Pecah baris dialog otomatis", cur.optBoolean("wrap", true));
+
+        final Button langBtn = new Button(this);
+        langBtn.setAllCaps(false);
+        final Runnable paintLang = () -> {
+            String name = lang[0];
+            for (String[] e : TR_LANGS) if (e[0].equals(lang[0])) name = e[1];
+            langBtn.setText("Bahasa tujuan:  " + name);
+        };
+        paintLang.run();
+        langBtn.setOnClickListener(v -> {
+            String[] names = new String[TR_LANGS.length];
+            int sel = 0;
+            for (int i = 0; i < TR_LANGS.length; i++) {
+                names[i] = TR_LANGS[i][1];
+                if (TR_LANGS[i][0].equals(lang[0])) sel = i;
+            }
+            new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Bahasa tujuan")
+                    .setSingleChoiceItems(names, sel, (d, which) -> {
+                        lang[0] = TR_LANGS[which][0];
+                        paintLang.run();
+                        d.dismiss();
+                    })
+                    .show();
+        });
+
+        TextView srcLabel = new TextView(this);
+        srcLabel.setText("Terjemahkan hanya teks berbahasa:");
+        srcLabel.setTextColor(Color.LTGRAY);
+        srcLabel.setPadding(dp(4), dp(14), dp(4), dp(2));
+
+        TextView note = new TextView(this);
+        note.setText("Teks yang sudah berbahasa tujuan dilewati. Butuh internet untuk teks baru; "
+                + "hasilnya disimpan di HP sehingga tidak diterjemahkan ulang.");
+        note.setTextColor(Color.GRAY);
+        note.setTextSize(12);
+        note.setPadding(dp(4), dp(14), dp(4), 0);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(8), dp(16), dp(4));
+        box.addView(cbOn);
+        box.addView(langBtn);
+        box.addView(srcLabel);
+        box.addView(cbJa);
+        box.addView(cbEn);
+        box.addView(cbZh);
+        box.addView(cbWrap);
+        box.addView(note);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Terjemahan otomatis")
+                .setView(sv)
+                .setPositiveButton("Simpan", (d, w) -> {
+                    p.edit().putBoolean("on", cbOn.isChecked()).putString("tl", lang[0])
+                            .putBoolean("ja", cbJa.isChecked()).putBoolean("en", cbEn.isChecked())
+                            .putBoolean("zh", cbZh.isChecked()).putBoolean("wrap", cbWrap.isChecked()).apply();
+                    webView.evaluateJavascript("window.__trSettings&&window.__trSettings("
+                            + JSONObject.quote(jsSafe(trSettings().toString())) + ")", null);
+                    Toast.makeText(this, cbOn.isChecked() ? "Terjemahan aktif" : "Terjemahan dimatikan",
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Tutup", null)
+                .setNeutralButton("Hapus cache", (d, w) -> {
+                    new File(getFilesDir(), "trcache.json").delete();
+                    webView.evaluateJavascript("window.__trClear&&window.__trClear()", null);
+                    Toast.makeText(this, "Cache terjemahan dihapus", Toast.LENGTH_SHORT).show();
+                })
+                .create();
+        dlg.setOnDismissListener(d -> webView.requestFocus());
+        dlg.show();
+    }
+
+    private CheckBox trCheck(String label, boolean on) {
+        CheckBox cb = new CheckBox(this);
+        cb.setText(label);
+        cb.setTextColor(Color.WHITE);
+        cb.setPadding(dp(8), dp(8), dp(8), dp(8));
+        cb.setChecked(on);
+        return cb;
+    }
+
     @Override
     protected void onDestroy() {
         splashGone = true;
+        if (trPool != null) trPool.shutdownNow();
         ui.removeCallbacksAndMessages(null);
         rootView.removeAllViews();
         webView.destroy();

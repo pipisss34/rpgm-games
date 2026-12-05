@@ -40,12 +40,15 @@ public class VirtualPad extends View {
         /** Tombol CHEAT (profil rpgm): buka panel saklar/variabel. */
         void onCheat();
 
+        /** Tombol TERJEMAH (profil rpgm): buka pengaturan terjemahan otomatis. */
+        void onTranslate();
+
         /** Roda mouse virtual. dir: +1 = scroll atas, -1 = scroll bawah. */
         void onScroll(float x, float y, int dir);
     }
 
     // jenis tombol
-    private static final int ROUND = 0, RECT = 1, MORE = 2, EYE = 3, CURSOR = 4, ROTATE = 5, CHEAT = 6;
+    private static final int ROUND = 0, RECT = 1, MORE = 2, EYE = 3, CURSOR = 4, ROTATE = 5, CHEAT = 6, TRANS = 7;
     // kode semu untuk tombol mouse (bukan keycode Android)
     private static final int MB_LEFT = -1, MB_RIGHT = -2, MB_MID = -3, WHEEL_UP = -4, WHEEL_DOWN = -5;
     // pemilik pointer
@@ -393,14 +396,21 @@ public class VirtualPad extends View {
         cheat.w = bw2;
         cheat.h = bh;
         btns.add(cheat);
+        Btn trans = new Btn("TERJEMAH", 0, TRANS, true);
+        trans.cx = w - m - bw2 / 2f - (names.length + 1) * (bw2 + gap);
+        trans.cy = row2Y;
+        trans.w = bw2;
+        trans.h = bh;
+        btns.add(trans);
     }
 
     private static boolean isRect(Btn b) {
-        return b.kind == RECT || b.kind == CURSOR || b.kind == ROTATE || b.kind == CHEAT;
+        return b.kind == RECT || b.kind == CURSOR || b.kind == ROTATE || b.kind == CHEAT || b.kind == TRANS;
     }
 
     private static boolean isTap(Btn b) {
-        return b.kind == EYE || b.kind == MORE || b.kind == CURSOR || b.kind == ROTATE || b.kind == CHEAT;
+        return b.kind == EYE || b.kind == MORE || b.kind == CURSOR || b.kind == ROTATE || b.kind == CHEAT
+                || b.kind == TRANS;
     }
 
     /** D-pad: profil rpgm selalu; profil tyrano hanya saat mode kursor. */
@@ -528,6 +538,8 @@ public class VirtualPad extends View {
                 if (listener != null) listener.onRotate();
             } else if (p.tap.kind == CHEAT) {
                 if (listener != null) listener.onCheat();
+            } else if (p.tap.kind == TRANS) {
+                if (listener != null) listener.onTranslate();
             }
             else setExtraOpen(!extraOpen);
         }
