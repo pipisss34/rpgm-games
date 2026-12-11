@@ -67,6 +67,9 @@ public class VirtualPad extends View {
         final int kind;
         final boolean extra;
         float cx, cy, w, h;
+        float baseW, baseH, sc = 1f;
+        String id;
+        boolean userHidden;
         boolean pressed;
         boolean cursorOnly; // hanya tampil saat mode kursor aktif
 
@@ -118,6 +121,20 @@ public class VirtualPad extends View {
     private int opacityIdx;
 
     private float dpCx, dpCy, dpSize, slop, strokeW;
+    private float dpBase, dpSc = 1f;
+    private boolean dpUserHidden;
+
+    // ---- editor tata letak ----
+    private static final String DPAD_ID = "DPAD";
+    private static final int TB_DONE = 0, TB_MINUS = 1, TB_PLUS = 2, TB_HIDE = 3, TB_RESET = 4;
+    private static final String[] TB_LABELS = {"SELESAI", "-", "+", "SEMBUNYI", "RESET"};
+    private boolean editing, prevExtra;
+    private Btn selBtn;
+    private boolean selDpad;
+    private int dragId = -1;
+    private float dragOx, dragOy;
+    private final RectF[] tb = new RectF[5];
+    private int tbPressed = -1;
     private int dirMask; // 1=kiri 2=kanan 4=atas 8=bawah
 
     // ---- mode kursor mouse ----
@@ -345,6 +362,7 @@ public class VirtualPad extends View {
         dpCy = h - m - dpSize / 2f;
         if (tyrano) {
             layoutTyrano(w, h, base, m, gap);
+            applyOverrides(w, h);
             return;
         }
 
@@ -402,6 +420,302 @@ public class VirtualPad extends View {
         trans.w = bw2;
         trans.h = bh;
         btns.add(trans);
+        applyOverrides(w, h);
+    }
+
+    // ------------------------------------------------------------ tata letak kustom
+
+    private static String idOf(Btn b) {
+        return b.kind + ":" + b.label;
+    }
+
+    /** Terapkan posisi/ukuran/sembunyi tersimpan. Posisi disimpan sebagai pecahan layar. */
+    private void applyOverrides(float w, float h) {
+        dpBase = dpSize;
+        dpSc = 1f;
+        dpUserHidden = prefs.getBoolean("hid." + DPAD_ID, false);
+        String o = prefs.getString("ov." + DPAD_ID, null);
+        if (o != null) {
+            float[] v = parseOv(o);
+            if (v != null) {
+                dpSc = v[2];
+                dpSize = dpBase * dpSc;
+                dpCx = v[0] * w;
+                dpCy = v[1] * h;
+            }
+        }
+        for (Btn b : btns) {
+            b.id = idOf(b);
+            b.baseW = b.w;
+            b.baseH = b.h;
+            b.sc = 1f;
+            b.userHidden = b.kind != EYE && prefs.getBoolean("hid." + b.id, false);
+            String s = prefs.getString("ov." + b.id, null);
+            if (s == null) continue;
+            float[] v = parseOv(s);
+            if (v == null) continue;
+            b.sc = v[2];
+            b.w = b.baseW * b.sc;
+            b.h = b.baseH * b.sc;
+            b.cx = v[0] * w;
+            b.cy = v[1] * h;
+        }
+    }
+
+    private static float[] parseOv(String s) {
+        try {
+            String[] p = s.split(",");
+            if (p.length != 3) return null;
+            float[] v = new float[3];
+            for (int i = 0; i < 3; i++) v[i] = Float.parseFloat(p[i]);
+            v[2] = Math.max(0.4f, Math.min(2.5f, v[2]));
+            return v;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void saveBtn(Btn b) {
+        float w = Math.max(1f, getWidth()), h = Math.max(1f, getHeight());
+        prefs.edit().putString("ov." + b.id, (b.cx / w) + "," + (b.cy / h) + "," + b.sc)
+                .putBoolean("hid." + b.id, b.userHidden).apply();
+    }
+
+    private void saveDpad() {
+        float w = Math.max(1f, getWidth()), h = Math.max(1f, getHeight());
+        prefs.edit().putString("ov." + DPAD_ID, (dpCx / w) + "," + (dpCy / h) + "," + dpSc)
+                .putBoolean("hid." + DPAD_ID, dpUserHidden).apply();
+    }
+
+    public boolean isEditing() {
+        return editing;
+    }
+
+    public void startEdit() {
+        releaseAll();
+        editing = true;
+        hidden = false;
+        prevExtra = extraOpen;
+        extraOpen = true;
+        selBtn = null;
+        selDpad = false;
+        invalidate();
+    }
+
+    public void stopEdit() {
+        editing = false;
+        extraOpen = prevExtra;
+        selBtn = null;
+        selDpad = false;
+        dragId = -1;
+        releaseAll();
+        invalidate();
+    }
+
+    /** Hapus semua posisi/ukuran/sembunyi kustom. */
+    public void resetLayout() {
+        SharedPreferences.Editor ed = prefs.edit();
+        for (String k : new ArrayList<>(prefs.getAll().keySet())) {
+            if (k.startsWith("ov.") || k.startsWith("hid.")) ed.remove(k);
+        }
+        ed.apply();
+        layoutAll();
+        invalidate();
+    }
+
+    private void layoutToolbar() {
+        float w = getWidth(), h = getHeight();
+        float base = Math.min(w, h);
+        float bw = base * 0.24f, bh = base * 0.095f, gap = base * 0.015f;
+        float total = bw * 5 + gap * 4;
+        float x = (w - total) / 2f, y = h * 0.5f - bh / 2f;
+        for (int i = 0; i < 5; i++) {
+            tb[i] = new RectF(x, y, x + bw, y + bh);
+            x += bw + gap;
+        }
+    }
+
+    private int toolbarHit(float x, float y) {
+        for (int i = 0; i < 5; i++) {
+            if (tb[i] != null && tb[i].contains(x, y)) return i;
+        }
+        return -1;
+    }
+
+    private void toolbarAct(int i) {
+        switch (i) {
+            case TB_DONE:
+                stopEdit();
+                return;
+            case TB_RESET:
+                selBtn = null;
+                selDpad = false;
+                resetLayout();
+                return;
+            case TB_MINUS:
+            case TB_PLUS: {
+                float f = (i == TB_PLUS) ? 1.1f : 1f / 1.1f;
+                if (selDpad) {
+                    dpSc = Math.max(0.4f, Math.min(2.5f, dpSc * f));
+                    dpSize = dpBase * dpSc;
+                    saveDpad();
+                } else if (selBtn != null) {
+                    selBtn.sc = Math.max(0.4f, Math.min(2.5f, selBtn.sc * f));
+                    selBtn.w = selBtn.baseW * selBtn.sc;
+                    selBtn.h = selBtn.baseH * selBtn.sc;
+                    saveBtn(selBtn);
+                }
+                return;
+            }
+            case TB_HIDE:
+                if (selDpad) {
+                    dpUserHidden = !dpUserHidden;
+                    saveDpad();
+                } else if (selBtn != null && selBtn.kind != EYE) {
+                    selBtn.userHidden = !selBtn.userHidden;
+                    saveBtn(selBtn);
+                }
+                return;
+            default:
+        }
+    }
+
+    private Btn editHit(float x, float y) {
+        for (int i = btns.size() - 1; i >= 0; i--) {
+            Btn b = btns.get(i);
+            if (inside(b, x, y)) return b;
+        }
+        return null;
+    }
+
+    private boolean editTouch(MotionEvent e) {
+        int a = e.getActionMasked();
+        int idx = e.getActionIndex();
+        int id = e.getPointerId(idx);
+        float x = e.getX(idx), y = e.getY(idx);
+        switch (a) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                if (dragId != -1 || tbPressed != -1) return true;
+                int t = toolbarHit(x, y);
+                if (t >= 0) {
+                    tbPressed = t;
+                    invalidate();
+                    return true;
+                }
+                Btn b = editHit(x, y);
+                if (b != null) {
+                    selBtn = b;
+                    selDpad = false;
+                    dragId = id;
+                    dragOx = b.cx - x;
+                    dragOy = b.cy - y;
+                } else {
+                    float rr = dpSize * 0.62f;
+                    float dx = x - dpCx, dy = y - dpCy;
+                    if (dx * dx + dy * dy <= rr * rr) {
+                        selBtn = null;
+                        selDpad = true;
+                        dragId = id;
+                        dragOx = dpCx - x;
+                        dragOy = dpCy - y;
+                    } else {
+                        selBtn = null;
+                        selDpad = false;
+                    }
+                }
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (dragId == -1) return true;
+                int i = e.findPointerIndex(dragId);
+                if (i < 0) return true;
+                float nx = Math.max(0f, Math.min(getWidth(), e.getX(i) + dragOx));
+                float ny = Math.max(0f, Math.min(getHeight(), e.getY(i) + dragOy));
+                if (selDpad) {
+                    dpCx = nx;
+                    dpCy = ny;
+                } else if (selBtn != null) {
+                    selBtn.cx = nx;
+                    selBtn.cy = ny;
+                }
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP: {
+                if (id == dragId) {
+                    dragId = -1;
+                    if (selDpad) saveDpad();
+                    else if (selBtn != null) saveBtn(selBtn);
+                } else if (tbPressed >= 0) {
+                    int t = tbPressed;
+                    tbPressed = -1;
+                    if (toolbarHit(x, y) == t) toolbarAct(t);
+                }
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                dragId = -1;
+                tbPressed = -1;
+                invalidate();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void drawEditOverlay(Canvas c) {
+        float w = getWidth(), h = getHeight();
+        float base = Math.min(w, h);
+        layoutToolbar();
+        // selection frame
+        stroke.setColor(Color.rgb(255, 216, 102));
+        float old = stroke.getStrokeWidth();
+        stroke.setStrokeWidth(Math.max(3f, base * 0.006f));
+        if (selDpad) {
+            rect.set(dpCx - dpSize / 2f, dpCy - dpSize / 2f, dpCx + dpSize / 2f, dpCy + dpSize / 2f);
+            c.drawRoundRect(rect, 12f, 12f, stroke);
+        } else if (selBtn != null) {
+            Btn b = selBtn;
+            float pad = base * 0.01f;
+            rect.set(b.cx - b.w / 2f - pad, b.cy - b.h / 2f - pad, b.cx + b.w / 2f + pad, b.cy + b.h / 2f + pad);
+            c.drawRoundRect(rect, 12f, 12f, stroke);
+        }
+        stroke.setStrokeWidth(old);
+        // hint
+        text.setColor(Color.WHITE);
+        text.setTextSize(base * 0.035f);
+        String hint = "Seret untuk memindah. Pilih tombol, lalu - / + untuk ukuran.";
+        float hy = tb[0].top - base * 0.04f;
+        fill.setColor(argb(0.6f, 0, 0, 0));
+        float tw = text.measureText(hint);
+        rect.set(w / 2f - tw / 2f - 16f, hy - base * 0.045f, w / 2f + tw / 2f + 16f, hy + base * 0.018f);
+        c.drawRoundRect(rect, 10f, 10f, fill);
+        text.setColor(Color.WHITE);
+        c.drawText(hint, w / 2f, hy, text);
+        // toolbar
+        boolean selHidden = selDpad ? dpUserHidden : (selBtn != null && selBtn.userHidden);
+        for (int i = 0; i < 5; i++) {
+            boolean enabled = i == TB_DONE || i == TB_RESET || selDpad || selBtn != null;
+            if (i == TB_HIDE && selBtn != null && selBtn.kind == EYE) enabled = false;
+            boolean on = tbPressed == i;
+            fill.setColor(on ? argb(0.9f, 255, 255, 255) : argb(enabled ? 0.85f : 0.45f, 20, 20, 30));
+            stroke.setColor(argb(enabled ? 0.9f : 0.4f, 255, 255, 255));
+            c.drawRoundRect(tb[i], 14f, 14f, fill);
+            c.drawRoundRect(tb[i], 14f, 14f, stroke);
+            String lb = TB_LABELS[i];
+            if (i == TB_HIDE && selHidden) lb = "TAMPIL";
+            text.setColor(on ? argb(1f, 20, 20, 30) : argb(enabled ? 1f : 0.5f, 255, 255, 255));
+            float ts = tb[i].height() * 0.4f;
+            text.setTextSize(ts);
+            float lw = text.measureText(lb);
+            if (lw > tb[i].width() * 0.88f) text.setTextSize(ts * tb[i].width() * 0.88f / lw);
+            Paint.FontMetrics fm = text.getFontMetrics();
+            c.drawText(lb, tb[i].centerX(), tb[i].centerY() - (fm.ascent + fm.descent) / 2f, text);
+        }
     }
 
     private static boolean isRect(Btn b) {
@@ -415,7 +729,8 @@ public class VirtualPad extends View {
 
     /** D-pad: profil rpgm selalu; profil tyrano hanya saat mode kursor. */
     private boolean dpadVisible() {
-        return !hidden && (!tyrano || cursorMode);
+        if (editing) return true;
+        return !hidden && !dpUserHidden && (!tyrano || cursorMode);
     }
 
     private Btn rectK(String label, int key, int kind, float cx, float cy, float w, float h) {
@@ -463,6 +778,8 @@ public class VirtualPad extends View {
     }
 
     private boolean visible(Btn b) {
+        if (editing) return true;
+        if (b.userHidden) return false;
         if (b.kind == EYE) return true;
         if (hidden) return false;
         if (b.cursorOnly && !cursorMode) return false;
@@ -547,6 +864,7 @@ public class VirtualPad extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        if (editing) return editTouch(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
@@ -679,6 +997,14 @@ public class VirtualPad extends View {
     @Override
     protected void onDraw(Canvas c) {
         float op = OPACITIES[opacityIdx];
+        if (editing) {
+            c.drawColor(argb(0.35f, 0, 0, 0));
+            float eo = Math.max(op, 0.55f);
+            drawDpad(c, dpUserHidden ? eo * 0.4f : eo);
+            for (Btn b : btns) drawBtn(c, b, b.userHidden ? eo * 0.4f : eo);
+            drawEditOverlay(c);
+            return;
+        }
         if (dpadVisible()) drawDpad(c, op);
         for (Btn b : btns) {
             if (visible(b)) drawBtn(c, b, op);

@@ -48,6 +48,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -84,17 +85,17 @@ import org.json.JSONTokener;
 public class MainActivity extends Activity implements VirtualPad.Listener {
 
     // ================= Konfigurasi =================
-    /** Host palsu: semua request ke host ini dilayani dari assets/www. */
-    private static final String HOST = "appassets.androidplatform.net";
+    public static final String EXTRA_GAME_ID = "gameId";
+    /** Awalan path internal (dipakai kode lama); dipetakan ke akar folder game oleh GameSource. */
     private static final String ASSET_ROOT = "www";
-    /** Tambah "?test" di belakang untuk mode test (F9 debug menu aktif). */
-    private static final String START_URL = "https://" + HOST + "/index.html";
     /** Lama splash tampil (ms), lalu fade-out. */
     private static final long SPLASH_MIN_MS = 1500;
     private static final long SPLASH_MAX_MS = 20000;
     /** true = bisa di-inspect lewat chrome://inspect (USB). */
     private static final boolean DEBUG_WEBVIEW = false;
     private static final int MAX_LOG = 40;
+    /** Minta ulang izin tulis folder game (dipakai Plugin Manager). */
+    private static final int REQ_REGRANT = 1001;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ArrayDeque<String> errorLog = new ArrayDeque<>();
@@ -109,15 +110,27 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     private int mouseButtons;
     private long mouseDownTime;
 
-    // Indeks nama file huruf kecil -> nama asli (untuk game Windows yang beda huruf besar/kecil)
-    private Map<String, String> lowerIndex;
+    /** Game yang sedang dimainkan: host unik per game (localStorage/IndexedDB terpisah). */
+    private GameStore.Game game;
+    private GameSource src;
+    private String host;
+    private String startUrl;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        game = GameStore.find(this, getIntent().getStringExtra(EXTRA_GAME_ID));
+        if (game == null) {
+            Toast.makeText(this, "Game tidak ditemukan di daftar", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        host = game.host();
+        startUrl = "https://" + host + "/index.html";
+        src = GameStore.source(this, game);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        prefs = getSharedPreferences("pad", MODE_PRIVATE);
+        prefs = getSharedPreferences("pad_" + game.id, MODE_PRIVATE);
         tyrano = "tyrano".equalsIgnoreCase(getString(R.string.pad_profile).trim());
         nodeShim = !"false".equalsIgnoreCase(getString(R.string.node_shim).trim());
         if (tyrano && prefs.getBoolean("portrait", false)) {
@@ -145,7 +158,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         setContentView(rootView);
         applyImmersive();
         setupWebView();
-        webView.loadUrl(START_URL);
+        webView.loadUrl(startUrl);
         ui.postDelayed(this::hideSplash, SPLASH_MAX_MS);
     }
 
@@ -197,14 +210,14 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-                if (HOST.equals(r.getUrl().getHost())) return serveAsset(r);
+                if (host.equals(r.getUrl().getHost())) return serveAsset(r);
                 return null;
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                if (HOST.equals(u.getHost())) return false;
+                if (host.equals(u.getHost())) return false;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, u));
                 } catch (Exception ignored) {
@@ -243,9 +256,16 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         if (nodeShim && path.equals("/__nodeshim.js")) return serveJs("nodeshim.js");
         if (path.equals("/__ime.js")) return serveJs("ime.js");
         if (!tyrano && path.equals("/__trans.js")) return serveJs("trans.js");
+        // Auto word wrap per engine (MV/MZ) + splash: hanya untuk RPG Maker, bukan Tyrano.
+        if (!tyrano && path.equals("/__autowrap.js")) return serveJs("autowrap.js");
+        if (!tyrano && path.equals("/__autowrap-mv.js")) return serveJs("autowrap-mv.js");
+        if (!tyrano && path.equals("/__autowrap-mz.js")) return serveJs("autowrap-mz.js");
+        if (!tyrano && path.equals("/__splash.js")) return serveJs("splash.js");
         if (path.equals("/index.html")) return serveHtmlWithShim(assetPath);
 
+        long t0 = System.currentTimeMillis();
         InputStream in = openAsset(assetPath);
+        slow(path, t0);
         if (in == null) {
             // fallback audio: MV minta .m4a di mobile, game mungkin hanya punya .ogg (dan sebaliknya)
             String[] alts = audioAlts(path);
@@ -270,7 +290,8 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         String range = req.getRequestHeaders().get("Range");
         if (range != null && range.startsWith("bytes=")) {
             try {
-                long total = in.available();
+                long total = src.length(path);
+                if (total <= 0) total = in.available();
                 if (total > 0) {
                     String spec = range.substring(6).split(",")[0].trim();
                     int dash = spec.indexOf('-');
@@ -352,7 +373,12 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
             String html = new String(readAll(in), StandardCharsets.UTF_8);
             String tag = (nodeShim ? "<script src=\"/__nodeshim.js\"></script>" : "")
                     + "<script src=\"/__ime.js\"></script>"
-                    + (tyrano ? "" : "<script src=\"/__trans.js\"></script>");
+                    // splash dimuat di <head> tapi menunggu core dulu (lihat splash.js);
+                    // autowrap dimuat sebelum trans.js supaya trans.js tahu wrap
+                    // Window_Message sudah ditangani plugin khusus MV/MZ.
+                    + (tyrano ? "" : "<script src=\"/__splash.js\"></script>"
+                    + "<script src=\"/__autowrap.js\"></script>"
+                    + "<script src=\"/__trans.js\"></script>");
             Matcher m = Pattern.compile("<head(\\s[^>]*)?>", Pattern.CASE_INSENSITIVE).matcher(html);
             if (m.find()) {
                 html = html.substring(0, m.end()) + tag + html.substring(m.end());
@@ -442,7 +468,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     /** Jembatan fs untuk nodeshim.js: baca aset game, tulis ke penyimpanan app (files/nodefs). */
     private final class FsBridge {
         private File root() {
-            File r = new File(getFilesDir(), "nodefs");
+            File r = new File(new File(getFilesDir(), "nodefs"), game.id);
             r.mkdirs();
             return r;
         }
@@ -465,45 +491,26 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
             return null;
         }
 
-        /** Path aset nyata (tanpa peduli besar-kecil huruf) bila berupa file, selain itu null. */
+        /** Path file game bila berupa file (tanpa peduli besar-kecil huruf), selain itu null. */
         private String assetFile(String p) {
-            String ap = p.equals("/") ? ASSET_ROOT : ASSET_ROOT + p;
-            try {
-                getAssets().open(ap).close();
-                return ap;
-            } catch (IOException ignored) {
-            }
-            String real = index().get(ap.toLowerCase(Locale.ROOT));
-            if (real != null) {
-                try {
-                    getAssets().open(real).close();
-                    return real;
-                } catch (IOException ignored) {
-                }
-            }
-            return null;
+            return src.length(p) >= 0 ? p : null;
         }
 
         private String[] assetList(String p) {
-            String ap = p.equals("/") ? ASSET_ROOT : ASSET_ROOT + p;
-            try {
-                String[] r = getAssets().list(ap);
-                if (r != null && r.length > 0) return r;
-            } catch (IOException ignored) {
-            }
-            String pre = ap.toLowerCase(Locale.ROOT) + "/";
-            TreeSet<String> out = new TreeSet<>();
-            for (String real : index().values()) {
-                if (real.toLowerCase(Locale.ROOT).startsWith(pre)) {
-                    String rest = real.substring(pre.length());
-                    int i = rest.indexOf('/');
-                    out.add(i < 0 ? rest : rest.substring(0, i));
-                }
-            }
-            return out.toArray(new String[0]);
+            String[] r = src.list(p);
+            return r == null ? new String[0] : r;
         }
 
         private byte[] readBytes(String p) {
+            long t0 = System.currentTimeMillis();
+            try {
+                return readBytes0(p);
+            } finally {
+                slow("fs:" + p, t0);
+            }
+        }
+
+        private byte[] readBytes0(String p) {
             try {
                 File f = ov(p);
                 if (f != null && f.isFile()) {
@@ -511,10 +518,12 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
                         return readAll(in);
                     }
                 }
-                String a = assetFile(p);
-                if (a != null) {
-                    try (InputStream in = getAssets().open(a)) {
+                InputStream in = src.open(p);
+                if (in != null) {
+                    try {
                         return readAll(in);
+                    } finally {
+                        in.close();
                     }
                 }
             } catch (IOException ignored) {
@@ -554,13 +563,8 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
                 return String.format(Locale.ROOT, "{\"t\":\"%s\",\"s\":%d,\"m\":%d}",
                         f.isDirectory() ? "d" : "f", f.length(), f.lastModified());
             }
-            String a = assetFile(p);
-            if (a != null) {
-                long size = 0;
-                try (InputStream in = getAssets().open(a)) {
-                    size = in.available();
-                } catch (IOException ignored) {
-                }
+            long size = src.length(p);
+            if (size >= 0) {
                 return "{\"t\":\"f\",\"s\":" + size + ",\"m\":0}";
             }
             if (p.equals("/") || assetList(p).length > 0) return "{\"t\":\"d\",\"s\":0,\"m\":0}";
@@ -651,7 +655,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
 
         @JavascriptInterface
         public void quit() {
-            runOnUiThread(() -> finishAndRemoveTask());
+            runOnUiThread(() -> finish());
         }
 
         @JavascriptInterface
@@ -669,43 +673,30 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         }
     }
 
+    /** assetPath berbentuk "www/xxx" (kode lama); dipetakan ke path relatif di folder game. */
     private InputStream openAsset(String assetPath) {
-        AssetManager am = getAssets();
+        String rel = assetPath.startsWith(ASSET_ROOT) ? assetPath.substring(ASSET_ROOT.length()) : "/" + assetPath;
+        if (rel.isEmpty()) rel = "/";
         try {
-            return am.open(assetPath);
-        } catch (IOException ignored) {
+            return src.open(rel);
+        } catch (IOException | RuntimeException e) {
+            return null;
         }
-        String real = index().get(assetPath.toLowerCase(Locale.ROOT));
-        if (real != null) {
-            try {
-                return am.open(real);
-            } catch (IOException ignored) {
-            }
-        }
-        return null;
     }
 
-    private synchronized Map<String, String> index() {
-        if (lowerIndex == null) {
-            Map<String, String> m = new HashMap<>();
-            walk(ASSET_ROOT, m);
-            lowerIndex = m;
-        }
-        return lowerIndex;
-    }
+    private final Set<String> slowLogged = new HashSet<>();
 
-    private void walk(String dir, Map<String, String> out) {
-        try {
-            String[] items = getAssets().list(dir);
-            if (items == null) return;
-            for (String it : items) {
-                String p = dir + "/" + it;
-                String[] sub = getAssets().list(p);
-                if (sub != null && sub.length > 0) walk(p, out);
-                else out.put(p.toLowerCase(Locale.ROOT), p);
-            }
-        } catch (IOException ignored) {
+    /** Catat pembacaan file yang lambat (>1,2 dtk) ke Log error JS: bantu melacak game yang macet. */
+    private void slow(String what, long t0) {
+        long ms = System.currentTimeMillis() - t0;
+        if (ms < 1200) return;
+        synchronized (slowLogged) {
+            if (slowLogged.size() > 40 || !slowLogged.add(what)) return;
         }
+        final String js = "console.error(" + JSONObject.quote("[lambat] " + what + " " + ms + "ms") + ")";
+        runOnUiThread(() -> {
+            if (!isFinishing() && webView != null) webView.evaluateJavascript(js, null);
+        });
     }
 
     private final Set<String> missLogged = new HashSet<>();
@@ -718,27 +709,24 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         }
         StringBuilder sb = new StringBuilder("[404] ").append(path);
         try {
-            String low = (ASSET_ROOT + path).toLowerCase(Locale.ROOT);
-            String dir = low.substring(0, low.lastIndexOf('/') + 1);
-            String stem = low.substring(low.lastIndexOf('/') + 1).replaceAll("[^a-z0-9]", "");
+            int slash = path.lastIndexOf('/');
+            String dir = slash <= 0 ? "/" : path.substring(0, slash);
+            String stem = path.substring(slash + 1).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
             String head = stem.substring(0, Math.min(stem.length(), 6));
-            boolean dirExists = false;
-            int n = 0;
-            for (Map.Entry<String, String> e : index().entrySet()) {
-                String k = e.getKey();
-                if (!k.startsWith(dir)) continue;
-                dirExists = true;
-                if (k.substring(dir.length()).contains("/")) continue;
-                String other = k.substring(dir.length()).replaceAll("[^a-z0-9]", "");
-                if (!head.isEmpty() && other.startsWith(head) && n < 3) {
-                    String real = e.getValue();
-                    sb.append(n == 0 ? "  | mirip: " : ", ").append('"')
-                            .append(real.substring(real.lastIndexOf('/') + 1)).append('"');
-                    n++;
+            String[] names = src.list(dir);
+            if (names == null) {
+                sb.append("  | folder tidak ada di game");
+            } else {
+                int n = 0;
+                for (String nm : names) {
+                    String other = nm.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+                    if (!head.isEmpty() && other.startsWith(head) && n < 3) {
+                        sb.append(n == 0 ? "  | mirip: " : ", ").append('"').append(nm).append('"');
+                        n++;
+                    }
                 }
+                if (n == 0) sb.append("  | tidak ada file bernama mirip di folder itu");
             }
-            if (!dirExists) sb.append("  | folder tidak ada di aset");
-            else if (n == 0) sb.append("  | tidak ada file bernama mirip di folder itu");
         } catch (Exception ignored) {
             // diagnosa saja
         }
@@ -996,18 +984,60 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     @Override
     public void onBackPressed() {
         // Tombol Back = Esc (menu / batal). Keluar lewat menu (tahan ikon mata).
+        if (pad.isEditing()) {
+            pad.stopEdit();
+            return;
+        }
         tapKey(KeyEvent.KEYCODE_ESCAPE);
     }
 
     // ================= Menu pengaturan =================
 
+    /**
+     * Game yang ditambahkan sebelum beta-11 hanya punya izin BACA folder
+     * (pemilih folder lama tidak meminta izin tulis), jadi Plugin Manager
+     * tidak bisa menyimpan. Minta user memilih ulang folder game yang sama
+     * dengan izin tulis; data simpanan tidak dihapus karena game tidak
+     * dihapus dari daftar, hanya izinnya yang ditambah.
+     */
+    void requestWritePermission() {
+        if (GameStore.isBundled(game)) return; // game bawaan: tulisan masuk overlay, izin tidak perlu
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        try {
+            startActivityForResult(i, REQ_REGRANT);
+        } catch (RuntimeException e) {
+            android.widget.Toast.makeText(this, "Pemilih folder tidak tersedia di perangkat ini",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_REGRANT || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        try {
+            getContentResolver().takePersistableUriPermission(data.getData(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            android.widget.Toast.makeText(this,
+                    "Izin tulis didapat. Buka Plugin Manager lagi untuk menyimpan.",
+                    android.widget.Toast.LENGTH_LONG).show();
+        } catch (RuntimeException e) {
+            android.widget.Toast.makeText(this,
+                    "Izin tulis tidak didapat: " + e.getMessage(),
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void showMenu() {
         String[] items = {
-                "Ukuran tombol: " + pad.sizeLabel(),
-                "Transparansi tombol: " + pad.opacityLabel(),
-                "Getar saat ditekan: " + (pad.isHaptic() ? "Ya" : "Tidak"),
+                "Pengaturan tombol...",
                 "Muat ulang game",
                 "Lihat log error JS",
+                "Plugin Manager...",
                 "Keluar"
         };
         new AlertDialog.Builder(this)
@@ -1015,30 +1045,68 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
                 .setItems(items, (d, which) -> {
                     switch (which) {
                         case 0:
-                            pad.cycleSize();
-                            showMenu();
+                            showPadMenu();
                             break;
                         case 1:
-                            pad.cycleOpacity();
-                            showMenu();
-                            break;
-                        case 2:
-                            pad.toggleHaptic();
-                            showMenu();
-                            break;
-                        case 3:
                             webView.reload();
                             break;
-                        case 4:
+                        case 2:
                             showLog();
                             break;
-                        case 5:
-                            finishAndRemoveTask();
+                        case 3:
+                            PluginManagerDialog.show(this, src);
+                            break;
+                        case 4:
+                            finish();
                             break;
                         default:
                             break;
                     }
                 })
+                .show();
+    }
+
+    /** Pengaturan tombol virtual: ukuran, transparansi, getar, edit tata letak, reset. */
+    private void showPadMenu() {
+        String[] items = {
+                "Ukuran tombol: " + pad.sizeLabel(),
+                "Transparansi tombol: " + pad.opacityLabel(),
+                "Getar saat ditekan: " + (pad.isHaptic() ? "Ya" : "Tidak"),
+                "Edit tata letak (pindah / ubah ukuran / sembunyikan)",
+                "Reset tata letak ke bawaan"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Pengaturan tombol")
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0:
+                            pad.cycleSize();
+                            showPadMenu();
+                            break;
+                        case 1:
+                            pad.cycleOpacity();
+                            showPadMenu();
+                            break;
+                        case 2:
+                            pad.toggleHaptic();
+                            showPadMenu();
+                            break;
+                        case 3:
+                            pad.startEdit();
+                            break;
+                        case 4:
+                            new AlertDialog.Builder(this)
+                                    .setTitle("Reset tata letak?")
+                                    .setMessage("Semua posisi, ukuran, dan tombol yang disembunyikan kembali ke bawaan.")
+                                    .setPositiveButton("Reset", (dd, w) -> pad.resetLayout())
+                                    .setNegativeButton("Batal", null)
+                                    .show();
+                            break;
+                        default:
+                            break;
+                    }
+                })
+                .setNegativeButton("Kembali", (d, w) -> showMenu())
                 .show();
     }
 
@@ -1376,6 +1444,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        if (webView == null) return;
         webView.onResume();
         webView.resumeTimers();
         webView.requestFocus();
@@ -1383,6 +1452,10 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
 
     @Override
     protected void onPause() {
+        if (webView == null) {
+            super.onPause();
+            return;
+        }
         pad.releaseAll();
         webView.onPause();
         webView.pauseTimers();
@@ -1392,7 +1465,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
 
     // ================= Terjemahan otomatis (Google, endpoint gratis) =================
 
-    private static final String[][] TR_LANGS = {
+    static final String[][] TR_LANGS = {
             {"id", "Indonesia"}, {"en", "English"}, {"ja", "\u65E5\u672C\u8A9E"},
             {"zh-CN", "\u4E2D\u6587 (\u7B80\u4F53)"}, {"zh-TW", "\u4E2D\u6587 (\u7E41\u9AD4)"},
             {"ko", "\uD55C\uAD6D\uC5B4"}, {"es", "Espa\u00F1ol"}, {"pt", "Portugu\u00EAs"},
@@ -1404,7 +1477,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     private ExecutorService trPool;
 
     private SharedPreferences trPrefs() {
-        return getSharedPreferences("trans", MODE_PRIVATE);
+        return getSharedPreferences("trans_" + game.id, MODE_PRIVATE);
     }
 
     /** Bahasa tujuan awal: bahasa perangkat bila didukung, kalau tidak Indonesia. */
@@ -1428,6 +1501,10 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
             o.put("en", p.getBoolean("en", true));
             o.put("zh", p.getBoolean("zh", true));
             o.put("wrap", p.getBoolean("wrap", true));
+            // Tembok teks: lebar dasar teks per game, persen dari lebar jendela
+            // (100 = selebar jendela). Makin kecil, makin cepat teks jatuh ke
+            // baris bawah. Disimpan per game di trPrefs.
+            o.put("textWidth", p.getInt("textWidth", 100));
         } catch (Exception ignored) {
             // nilai dasar sudah cukup
         }
@@ -1553,6 +1630,27 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         final CheckBox cbZh = trCheck("Mandarin (Tradisional/Sederhana)", cur.optBoolean("zh", true));
         final CheckBox cbWrap = trCheck("Pecah baris dialog otomatis", cur.optBoolean("wrap", true));
 
+        // Tembok kiri-kanan (tak terlihat): lebar dasar teks per game. Teks
+        // yang mau lewat tembok jatuh ke baris bawah. 100% = selebar jendela.
+        final TextView wallLabel = new TextView(this);
+        wallLabel.setTextColor(Color.LTGRAY);
+        wallLabel.setPadding(dp(4), dp(14), dp(4), dp(2));
+        final int[] wallPct = {Math.max(50, Math.min(100, cur.optInt("textWidth", 100)))};
+        final Runnable paintWall = () -> wallLabel.setText("Lebar teks:  " + wallPct[0]
+                + "%  (tembok kiri-kanan, teks jatuh ke bawah bila lewat)");
+        paintWall.run();
+        final SeekBar wallBar = new SeekBar(this);
+        wallBar.setMax(50); // 0..50 -> 50..100%
+        wallBar.setProgress(wallPct[0] - 50);
+        wallBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                wallPct[0] = 50 + progress;
+                paintWall.run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { /* abaikan */ }
+            @Override public void onStopTrackingTouch(SeekBar s) { /* abaikan */ }
+        });
+
         final Button langBtn = new Button(this);
         langBtn.setAllCaps(false);
         final Runnable paintLang = () -> {
@@ -1600,6 +1698,8 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         box.addView(cbEn);
         box.addView(cbZh);
         box.addView(cbWrap);
+        box.addView(wallLabel);
+        box.addView(wallBar);
         box.addView(note);
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
@@ -1610,7 +1710,8 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
                 .setPositiveButton("Simpan", (d, w) -> {
                     p.edit().putBoolean("on", cbOn.isChecked()).putString("tl", lang[0])
                             .putBoolean("ja", cbJa.isChecked()).putBoolean("en", cbEn.isChecked())
-                            .putBoolean("zh", cbZh.isChecked()).putBoolean("wrap", cbWrap.isChecked()).apply();
+                            .putBoolean("zh", cbZh.isChecked()).putBoolean("wrap", cbWrap.isChecked())
+                            .putInt("textWidth", wallPct[0]).apply();
                     webView.evaluateJavascript("window.__trSettings&&window.__trSettings("
                             + JSONObject.quote(jsSafe(trSettings().toString())) + ")", null);
                     Toast.makeText(this, cbOn.isChecked() ? "Terjemahan aktif" : "Terjemahan dimatikan",
@@ -1641,8 +1742,8 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         splashGone = true;
         if (trPool != null) trPool.shutdownNow();
         ui.removeCallbacksAndMessages(null);
-        rootView.removeAllViews();
-        webView.destroy();
+        if (rootView != null) rootView.removeAllViews();
+        if (webView != null) webView.destroy();
         super.onDestroy();
     }
 }

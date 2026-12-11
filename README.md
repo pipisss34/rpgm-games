@@ -3,6 +3,10 @@
 Bungkus game RPG Maker MV/MZ jadi APK (WebView, landscape) lewat GitHub Actions.
 Tombol virtual digambar lewat kode (tanpa gambar), bisa di-hide/unhide.
 
+Semua fitur **RPGM Player** (beta-13) sudah masuk ke sini: game di folder
+`game/` tampil sebagai game bawaan di launcher, dan game lain tetap bisa
+ditambah dari folder HP lewat **+ TAMBAH GAME**.
+
 ## Cara pakai (Termux)
 
 ```bash
@@ -24,6 +28,28 @@ lalu `gh run watch`, `gh run download -n RPGM-APK`.
 | Nama app / package ID | `config.properties` |
 | Game terlalu besar untuk di-push | Upload zip game ke tempat yang punya link langsung, lalu jalankan workflow manual: `gh workflow run "Build APK" -f game_url=https://...zip` |
 
+## Fitur RPGM Player
+
+- **Launcher** landscape ala Game Space: kartu game, latar gambar judul
+  (`titles1`), **MAINKAN / PENGATURAN / PINTASAN / HAPUS**. Game bawaan APK
+  selalu urutan pertama dan tidak bisa dihapus dari daftar (datanya bisa).
+- **Pengaturan per game**: nama tampilan, terjemahan (bahasa tujuan, sumber,
+  pecah baris), sembunyikan tombol saat mulai, reset tata letak tombol.
+  Save, localStorage, IndexedDB, dan tata letak tombol terpisah per game.
+- **Auto word wrap** per engine: MV `autowrap-mv.js`, MZ `autowrap-mz.js`,
+  dipilih `autowrap.js` dari `Utils.RPGMAKER_NAME`, tidak dobel bila game
+  sudah punya plugin wrap sendiri. **Lebar teks** 50-100% per game ada di
+  dialog TERJEMAH di dalam game.
+- **Splash** `splash.js`: tampil bila game punya gambar splash, mis.
+  `splash/cakman.png` (MV) atau `www/splash/cakman.png` (MZ).
+- **Plugin Manager** (tahan ikon mata > Plugin Manager): on/off, edit, tambah
+  plugin, backup `plugins.js` ke `plugins.js.bak`. Untuk game bawaan, tulisan
+  disimpan sebagai overlay di penyimpanan app (aset APK tidak diubah) dan
+  ikut terhapus saat data simpanan game bawaan dihapus.
+- **Edit tata letak tombol**: tahan ikon mata > Pengaturan tombol > Edit tata
+  letak (seret, `-`/`+`, sembunyikan), tersimpan per game.
+- **Terjemahan otomatis** gaya MTool, **Log error JS**, pintasan layar utama.
+
 ## Tombol virtual
 
 - D-pad 8 arah (geser jari antar arah), **OK** (Z), **BATAL** (X), **DASH** (Shift), **MENU** (Esc), **PGUP**, **PGDN**, **CTRL** (lewati teks), **TAB**.
@@ -39,7 +65,7 @@ lalu `gh run watch`, `gh run download -n RPGM-APK`.
 - Android membedakan huruf besar/kecil nama file. Server aset sudah punya fallback tanpa membedakan huruf, jadi `Img/Foo.PNG` tetap ketemu `img/foo.png`.
 - APK ditandatangani `signing/release.jks` (password `rpgmwebview`), jadi update APK bisa langsung menimpa tanpa kehilangan save. Kalau repo-mu publik dan mau dirilis serius, buat keystore sendiri.
 - Batas GitHub: file tunggal maksimal 100 MB. Repo publik berarti game-mu terlihat publik, gunakan `--private`.
-- Mode test (F9 debug): ubah `START_URL` di `MainActivity.java` menjadi `.../index.html?test`.
+- Mode test (F9 debug): tambahkan `?test` pada `startUrl` di `MainActivity.java`.
 - Kalau layar splash terpotong/terlalu kecil, ubah `ScaleType.FIT_CENTER` ke `CENTER_CROP` di `MainActivity.java`.
 
 ## Profil Tyrano (TyranoScript / Tyrano Builder)
