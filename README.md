@@ -3,9 +3,10 @@
 Bungkus game RPG Maker MV/MZ jadi APK (WebView, landscape) lewat GitHub Actions.
 Tombol virtual digambar lewat kode (tanpa gambar), bisa di-hide/unhide.
 
-Semua fitur **RPGM Player** (beta-13) sudah masuk ke sini: game di folder
-`game/` tampil sebagai game bawaan di launcher, dan game lain tetap bisa
-ditambah dari folder HP lewat **+ TAMBAH GAME**.
+Template **porting** satu game: APK hasil build disuntik game-nya lewat
+**MT Manager**, buka APK langsung main. Semua fitur di dalam game dari
+**RPGM Player** (beta-13) sudah masuk; launcher daftar game / tambah folder
+sengaja tidak ikut, karena porting itu satu APK satu game.
 
 ## Cara pakai (Termux)
 
@@ -28,27 +29,39 @@ lalu `gh run watch`, `gh run download -n RPGM-APK`.
 | Nama app / package ID | `config.properties` |
 | Game terlalu besar untuk di-push | Upload zip game ke tempat yang punya link langsung, lalu jalankan workflow manual: `gh workflow run "Build APK" -f game_url=https://...zip` |
 
-## Fitur RPGM Player
+## Porting lewat MT Manager
 
-- **Launcher** landscape ala Game Space: kartu game, latar gambar judul
-  (`titles1`), **MAINKAN / PENGATURAN / PINTASAN / HAPUS**. Game bawaan APK
-  selalu urutan pertama dan tidak bisa dihapus dari daftar (datanya bisa).
-- **Pengaturan per game**: nama tampilan, terjemahan (bahasa tujuan, sumber,
-  pecah baris), sembunyikan tombol saat mulai, reset tata letak tombol.
-  Save, localStorage, IndexedDB, dan tata letak tombol terpisah per game.
+1. Build APK dari repo ini (Actions), atau ambil APK di Releases.
+2. Buka APK di MT Manager, masuk `assets/www/`, hapus isi lama.
+3. Salin game ke `assets/www/` sampai ada `assets/www/index.html`
+   (MV: isi folder `www/` game; MZ: file game rata). File NW.js
+   (`*.exe`, `*.dll`, `*.pak`, `locales/`) tidak perlu ikut.
+4. Ganti nama app / package ID / icon lewat MT Manager bila perlu, lalu
+   sign ulang APK-nya.
+5. Buka APK: langsung masuk game, tanpa launcher.
+
+Cara lain tanpa MT Manager: isi folder `game/` di repo lalu build, atau
+workflow manual dengan `game_url` (lihat tabel Ganti isi).
+
+## Fitur RPGM Player (di dalam game)
+
 - **Auto word wrap** per engine: MV `autowrap-mv.js`, MZ `autowrap-mz.js`,
   dipilih `autowrap.js` dari `Utils.RPGMAKER_NAME`, tidak dobel bila game
-  sudah punya plugin wrap sendiri. **Lebar teks** 50-100% per game ada di
-  dialog TERJEMAH di dalam game.
+  sudah punya plugin wrap sendiri. **Lebar teks** 50-100% ada di dialog
+  TERJEMAH di dalam game.
 - **Splash** `splash.js`: tampil bila game punya gambar splash, mis.
-  `splash/cakman.png` (MV) atau `www/splash/cakman.png` (MZ).
+  `splash/cakman.png` (MV) atau `www/splash/cakman.png` (MZ) — di APK
+  berarti `assets/www/splash/cakman.png`.
 - **Plugin Manager** (tahan ikon mata > Plugin Manager): on/off, edit, tambah
-  plugin, backup `plugins.js` ke `plugins.js.bak`. Untuk game bawaan, tulisan
-  disimpan sebagai overlay di penyimpanan app (aset APK tidak diubah) dan
-  ikut terhapus saat data simpanan game bawaan dihapus.
+  plugin, backup `plugins.js` ke `plugins.js.bak`. Tulisan disimpan sebagai
+  overlay di penyimpanan app, aset APK tidak diubah; hapus data aplikasi
+  mengembalikan plugin ke bawaan APK.
 - **Edit tata letak tombol**: tahan ikon mata > Pengaturan tombol > Edit tata
-  letak (seret, `-`/`+`, sembunyikan), tersimpan per game.
-- **Terjemahan otomatis** gaya MTool, **Log error JS**, pintasan layar utama.
+  letak (seret, `-`/`+`, sembunyikan), tersimpan di aplikasi.
+- **Terjemahan otomatis** gaya MTool (bahasa tujuan, sumber ja/en/zh, pecah
+  baris), **CHEAT**, **Log error JS**, menu pengaturan tombol.
+- Host game, nama prefs, dan folder `nodefs` sama seperti rpgm-games lama,
+  jadi update APK port lama tidak menghilangkan save.
 
 ## Tombol virtual
 

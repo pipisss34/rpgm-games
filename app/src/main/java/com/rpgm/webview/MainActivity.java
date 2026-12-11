@@ -122,7 +122,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         super.onCreate(savedInstanceState);
         game = GameStore.find(this, getIntent().getStringExtra(EXTRA_GAME_ID));
         if (game == null) {
-            Toast.makeText(this, "Game tidak ditemukan di daftar", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Game bawaan tidak ditemukan di assets/www", Toast.LENGTH_LONG).show();
             finish();
             return;
         }
@@ -130,7 +130,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         startUrl = "https://" + host + "/index.html";
         src = GameStore.source(this, game);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        prefs = getSharedPreferences("pad_" + game.id, MODE_PRIVATE);
+        prefs = getSharedPreferences("pad", MODE_PRIVATE);
         tyrano = "tyrano".equalsIgnoreCase(getString(R.string.pad_profile).trim());
         nodeShim = !"false".equalsIgnoreCase(getString(R.string.node_shim).trim());
         if (tyrano && prefs.getBoolean("portrait", false)) {
@@ -468,7 +468,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     /** Jembatan fs untuk nodeshim.js: baca aset game, tulis ke penyimpanan app (files/nodefs). */
     private final class FsBridge {
         private File root() {
-            File r = new File(new File(getFilesDir(), "nodefs"), game.id);
+            File r = new File(getFilesDir(), "nodefs");
             r.mkdirs();
             return r;
         }
@@ -1477,7 +1477,7 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     private ExecutorService trPool;
 
     private SharedPreferences trPrefs() {
-        return getSharedPreferences("trans_" + game.id, MODE_PRIVATE);
+        return getSharedPreferences("trans", MODE_PRIVATE);
     }
 
     /** Bahasa tujuan awal: bahasa perangkat bila didukung, kalau tidak Indonesia. */

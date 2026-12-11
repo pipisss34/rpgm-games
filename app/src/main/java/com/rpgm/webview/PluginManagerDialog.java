@@ -25,12 +25,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Plugin Manager per game (dibuka dari menu di dalam game).
+ * Plugin Manager (dibuka dari menu di dalam game).
  *
- * Membaca js/plugins.js game yang sedang dimainkan, menampilkan daftar
- * plugin dengan Switch on/off, mengedit isi file plugin, dan menambah
- * plugin baru. Semua tulis memakai SAF (SafGameSource), jadi bekerja
- * pada folder game yang dipilih pengguna. Sebelum tulis pertama kali,
+ * Membaca js/plugins.js game bawaan APK, menampilkan daftar plugin dengan
+ * Switch on/off, mengedit isi file plugin, dan menambah plugin baru.
+ * Aset APK tidak bisa ditulis, jadi semua tulisan masuk overlay di
+ * penyimpanan app (BundledGameSource) dan dibaca lebih dulu. Sebelum
+ * tulis pertama kali,
  * isi lama disalin ke file .bak di folder yang sama; backup yang sudah
  * ada tidak pernah ditimpa. Perubahan plugin berlaku saat game dibuka
  * ulang, karena plugins.js dibaca game saat boot.
