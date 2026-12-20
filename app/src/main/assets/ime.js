@@ -193,7 +193,9 @@
   (function poll() { if (!patchPixi() && tries++ < 400) setTimeout(poll, 50); })();
 
   // ---- 1) input HTML -> dialog native
-  // ---- sinyal "game siap" ke splash native (scene pertama setelah boot sudah aktif)
+  // ---- sinyal "game siap" ke splash native: scene sesudah boot yang sudah
+  // aktif dan selesai loading (isReady), bukan scene splash/logo perantara.
+  // Sinyal terlalu awal membuat splash hilang lalu layar hitam lama.
   var sentReady = false;
   function sendReady() {
     if (sentReady) return;
@@ -204,10 +206,12 @@
     try {
       if (typeof SceneManager === 'undefined' || typeof Scene_Boot === 'undefined') return;
       var sc = SceneManager._scene;
-      if (sc && !(sc instanceof Scene_Boot) && sc._active) {
-        clearInterval(rt);
-        setTimeout(sendReady, 150);
-      }
+      if (!sc || (sc instanceof Scene_Boot) || !sc._active) return;
+      var name = (sc.constructor && sc.constructor.name) || '';
+      if (/splash|madewith|logo/i.test(name)) return;
+      if (typeof sc.isReady === 'function' && !sc.isReady()) return;
+      clearInterval(rt);
+      setTimeout(sendReady, 150);
     } catch (e) { /* abaikan */ }
   }, 100);
   // bukan MV/MZ (tidak ada SceneManager): anggap siap 2,5 detik setelah halaman selesai dimuat

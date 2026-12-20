@@ -90,7 +90,9 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
     private static final String ASSET_ROOT = "www";
     /** Lama splash tampil (ms), lalu fade-out. */
     private static final long SPLASH_MIN_MS = 1500;
-    private static final long SPLASH_MAX_MS = 20000;
+    // Batas pengaman splash: jauh lebih lama dari loading game berat, supaya
+    // splash tidak hilang duluan lalu layar hitam lama sebelum title siap.
+    private static final long SPLASH_MAX_MS = 300000;
     /** true = bisa di-inspect lewat chrome://inspect (USB). */
     private static final boolean DEBUG_WEBVIEW = false;
     private static final int MAX_LOG = 40;
@@ -158,6 +160,10 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         setContentView(rootView);
         applyImmersive();
         setupWebView();
+        // Bangun indeks/cache folder di background selagi WebView mulai:
+        // request pertama tidak lagi menunggu pemindaian folder raksasa.
+        final GameSource prewarmSrc = src;
+        new Thread(prewarmSrc::prewarm, "game-prewarm").start();
         webView.loadUrl(startUrl);
         ui.postDelayed(this::hideSplash, SPLASH_MAX_MS);
     }
@@ -263,6 +269,30 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         if (!tyrano && path.equals("/__splash.js")) return serveJs("splash.js");
         if (path.equals("/index.html")) return serveHtmlWithShim(assetPath);
 
+        final SplashView sv = splash;
+        if (sv != null) sv.assetStarted();
+        // Revalidasi cache WebView: aset yang sama tidak dibaca ulang dari
+        // sumbernya (penting saat pindah map memuat ulang picture/tileset).
+        String ifNoneMatch = req.getRequestHeaders().get("If-None-Match");
+        if (ifNoneMatch != null) {
+            String etag = assetEtag(path, true);
+            if (etag == null) {
+                // Respons sebelumnya bisa dari fallback audio (.ogg/.rpgmvo/dll).
+                for (String alt : audioAlts(path)) {
+                    etag = assetEtag(alt, true);
+                    if (etag != null) break;
+                }
+            }
+            if (etag != null && etag.equals(ifNoneMatch.trim())) {
+                if (sv != null) sv.assetDone();
+                Map<String, String> h304 = new HashMap<>();
+                h304.put("Access-Control-Allow-Origin", "*");
+                h304.put("Cache-Control", "private, max-age=0, must-revalidate");
+                h304.put("ETag", etag);
+                return new WebResourceResponse("text/plain", "utf-8", 304, "Not Modified",
+                        h304, new ByteArrayInputStream(new byte[0]));
+            }
+        }
         long t0 = System.currentTimeMillis();
         InputStream in = openAsset(assetPath);
         slow(path, t0);
@@ -276,22 +306,25 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         }
         if (in == null) {
             logMissing(path);
+            if (sv != null) sv.assetDone();
             return status(404, "Not Found");
         }
-        final SplashView sv = splash;
-        if (sv != null) sv.assetStarted();
 
         String mime = mimeOf(path);
         String enc = isText(mime) ? "utf-8" : null;
         Map<String, String> h = new HashMap<>();
         h.put("Access-Control-Allow-Origin", "*");
         h.put("Accept-Ranges", "bytes");
+        h.put("Cache-Control", "private, max-age=0, must-revalidate");
+        String etag = assetEtag(path, false);
+        if (etag != null) h.put("ETag", etag);
+        long contentLength = assetLength(path, in);
+        if (contentLength >= 0) h.put("Content-Length", String.valueOf(contentLength));
 
         String range = req.getRequestHeaders().get("Range");
         if (range != null && range.startsWith("bytes=")) {
             try {
-                long total = src.length(path);
-                if (total <= 0) total = in.available();
+                long total = assetLength(path, in);
                 if (total > 0) {
                     String spec = range.substring(6).split(",")[0].trim();
                     int dash = spec.indexOf('-');
@@ -496,10 +529,6 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
             return src.length(p) >= 0 ? p : null;
         }
 
-        private String[] assetList(String p) {
-            String[] r = src.list(p);
-            return r == null ? new String[0] : r;
-        }
 
         private byte[] readBytes(String p) {
             long t0 = System.currentTimeMillis();
@@ -567,22 +596,29 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
             if (size >= 0) {
                 return "{\"t\":\"f\",\"s\":" + size + ",\"m\":0}";
             }
-            if (p.equals("/") || assetList(p).length > 0) return "{\"t\":\"d\",\"s\":0,\"m\":0}";
+            if (p.equals("/") || src.isDirectory(p)) return "{\"t\":\"d\",\"s\":0,\"m\":0}";
             return "";
         }
 
         @JavascriptInterface
         public String list(String p) {
             p = clean(p);
-            JSONArray arr = new JSONArray();
-            if (p == null) return arr.toString();
+            if (p == null) return null;
             TreeSet<String> names = new TreeSet<>();
+            boolean dir = false;
             File f = ov(p);
             if (f != null && f.isDirectory()) {
+                dir = true;
                 String[] l = f.list();
                 if (l != null) for (String n : l) names.add(n);
             }
-            for (String n : assetList(p)) names.add(n);
+            String[] base = src.list(p);
+            if (base != null) {
+                dir = true;
+                for (String n : base) names.add(n);
+            }
+            if (!dir) return null; // nodeshim membedakan ENOENT/ENOTDIR dari stat
+            JSONArray arr = new JSONArray();
             for (String n : names) arr.put(n);
             return arr.toString();
         }
@@ -684,6 +720,27 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
         }
     }
 
+    /** ETag aset untuk cache WebView, atau null bila versi tidak diketahui. */
+    private String assetEtag(String path, boolean fresh) {
+        try {
+            String v = src.version(path, fresh);
+            return v == null ? null : "\"" + v + "\"";
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Ukuran aset yang sedang dibuka; stream yang baru dibuka paling akurat. */
+    private long assetLength(String path, InputStream in) {
+        try {
+            int avail = in.available();
+            if (avail > 0) return avail;
+        } catch (IOException | RuntimeException ignored) {
+        }
+        long n = src.length(path);
+        return n >= 0 ? n : -1;
+    }
+
     private final Set<String> slowLogged = new HashSet<>();
 
     /** Catat pembacaan file yang lambat (>1,2 dtk) ke Log error JS: bantu melacak game yang macet. */
@@ -701,36 +758,13 @@ public class MainActivity extends Activity implements VirtualPad.Listener {
 
     private final Set<String> missLogged = new HashSet<>();
 
-    /** Catat file yang tidak ketemu ke Log error JS, beserta nama mirip yang ada di aset (maks. 3). */
+    /** Catat file yang tidak ketemu ke Log error JS (tanpa mendaftar folder induknya). */
     private void logMissing(String path) {
         if (path.endsWith("favicon.ico")) return;
         synchronized (missLogged) {
             if (missLogged.size() > 60 || !missLogged.add(path)) return;
         }
-        StringBuilder sb = new StringBuilder("[404] ").append(path);
-        try {
-            int slash = path.lastIndexOf('/');
-            String dir = slash <= 0 ? "/" : path.substring(0, slash);
-            String stem = path.substring(slash + 1).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
-            String head = stem.substring(0, Math.min(stem.length(), 6));
-            String[] names = src.list(dir);
-            if (names == null) {
-                sb.append("  | folder tidak ada di game");
-            } else {
-                int n = 0;
-                for (String nm : names) {
-                    String other = nm.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
-                    if (!head.isEmpty() && other.startsWith(head) && n < 3) {
-                        sb.append(n == 0 ? "  | mirip: " : ", ").append('"').append(nm).append('"');
-                        n++;
-                    }
-                }
-                if (n == 0) sb.append("  | tidak ada file bernama mirip di folder itu");
-            }
-        } catch (Exception ignored) {
-            // diagnosa saja
-        }
-        final String js = "console.error(" + JSONObject.quote(sb.toString()) + ")";
+        final String js = "console.error(" + JSONObject.quote("[404] " + path) + ")";
         runOnUiThread(() -> {
             if (!isFinishing() && webView != null) webView.evaluateJavascript(js, null);
         });

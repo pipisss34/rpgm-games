@@ -140,10 +140,13 @@ final class SplashView extends View {
         if (w <= 0 || h <= 0) return;
         final long now = SystemClock.uptimeMillis();
 
-        // target: 0..90% mengikuti aset yang selesai dimuat, 100% saat game siap
+        // target: 0..90% mengikuti aset yang selesai dimuat, 100% saat game siap.
+        // Waktu berjalan ikut dihitung supaya bar tetap bergerak walau request
+        // pertama (indeks/cache folder raksasa) belum selesai.
         final boolean rd = ready;
-        final float target = rd ? 1f
-                : 0.9f * Math.min(1f, done.get() / (float) (started.get() + 10));
+        final float assetRatio = Math.min(1f, done.get() / (float) (started.get() + 10));
+        final float timeRatio = Math.min(1f, (now - t0) / 180000f);
+        final float target = rd ? 1f : 0.9f * Math.max(assetRatio, timeRatio);
         final long dt = last == 0 ? 16 : Math.min(100, now - last);
         last = now;
         if (target > shown) {

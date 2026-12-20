@@ -278,10 +278,13 @@
       return new Stats(s);
     },
     readdirSync: function (p, opts) {
-      var vp = P(p), s = statRaw(vp);
-      if (!s) throw fsErr('ENOENT', 'scandir', p);
-      if (s.t !== 'd') throw fsErr('ENOTDIR', 'scandir', p);
-      var names = JSON.parse(B.list(vp));
+      var vp = P(p);
+      var raw = B.list(vp);
+      if (raw === null || raw === undefined) {
+        var s = statRaw(vp);
+        throw fsErr(s ? 'ENOTDIR' : 'ENOENT', 'scandir', p);
+      }
+      var names = JSON.parse(raw);
       if (opts && opts.withFileTypes) {
         return names.map(function (n) {
           var st = statRaw(path.join(vp, n));

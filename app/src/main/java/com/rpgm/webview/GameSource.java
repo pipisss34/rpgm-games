@@ -14,6 +14,24 @@ interface GameSource {
     /** Daftar nama anak (nama asli) bila folder, null bila bukan folder. */
     String[] list(String rel);
 
+    /** true bila rel folder. Harus murah: jangan mendaftar isi folder besar. */
+    default boolean isDirectory(String rel) {
+        return list(rel) != null;
+    }
+
+    /**
+     * Token versi untuk ETag, atau null bila tidak diketahui.
+     * fresh=true boleh memeriksa metadata terbaru (dipakai saat revalidasi cache).
+     */
+    default String version(String rel, boolean fresh) {
+        long n = length(rel);
+        return n < 0 ? null : Long.toString(n);
+    }
+
+    /** Siapkan indeks/cache di background sebelum file pertama diminta. */
+    default void prewarm() {
+    }
+
     /** Tulis ulang isi file yang sudah ada (dipakai Plugin Manager). */
     void write(String rel, byte[] bytes) throws IOException;
 
